@@ -1,0 +1,103 @@
+name: cdrack
+
+volumes:
+  cdrack-server-database:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOCKER_ROOT}/cdrack/database
+  cdrack-server-cache:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOCKER_ROOT}/cdrack/cache
+  cdrack-music:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${CDRACK_MUSIC_DIR:?set CDRACK_MUSIC_DIR in .env}
+
+services:
+  cdrack-server-db:
+    container_name: cdrack-server-db
+    image: postgres:17-alpine
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+      - FOWNER
+      - SETGID
+      - SETUID
+    environment:
+      POSTGRES_USER: cdrack
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: cdrack
+    volumes:
+      - cdrack-server-database:/var/lib/postgresql/data
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cdrack"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  cdrack-server-app:
+    container_name: cdrack-server-app
+    image: ghcr.io/xblackbytesx/cdrack-server:${CDRACK_VERSION:-latest}
+    user: ${PUID:-1000}:${PGID:-1000}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      DATABASE_URL: postgres://cdrack:${DB_PASSWORD}@cdrack-server-db:5432/cdrack
+      CDRACK_BIND: 0.0.0.0:8080
+      CDRACK_CACHE_DIR: /cache
+      CDRACK_BEHIND_PROXY: ${CDRACK_BEHIND_PROXY:-on}
+      CDRACK_COOKIE_SECURE: ${CDRACK_COOKIE_SECURE:-on}
+      CDRACK_SCAN_INTERVAL: ${CDRACK_SCAN_INTERVAL:-1h}
+      CDRACK_SCAN_WORKERS: ${CDRACK_SCAN_WORKERS:-4}
+      CDRACK_TRANSCODE_CACHE: ${CDRACK_TRANSCODE_CACHE:-20G}
+      CDRACK_TRANSCODE_JOBS: ${CDRACK_TRANSCODE_JOBS:-2}
+      CDRACK_ALLOW_FILE_WRITES: ${CDRACK_ALLOW_FILE_WRITES:-false}
+      CDRACK_JOB_WORKERS: ${CDRACK_JOB_WORKERS:-1}
+      CDRACK_LRCLIB: ${CDRACK_LRCLIB:-off}
+      CDRACK_TIMEZONE: ${TIMEZONE:-UTC}
+      CDRACK_LASTFM_KEY: ${CDRACK_LASTFM_KEY:-}
+      CDRACK_LASTFM_SECRET: ${CDRACK_LASTFM_SECRET:-}
+      CDRACK_PUBLIC_URL: https://${SUBDOMAIN}.${DOMAIN}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - type: volume
+        source: cdrack-music
+        target: /music
+        read_only: ${CDRACK_MUSIC_READ_ONLY:-true}
+        volume:
+          nocopy: true
+      - type: volume
+        source: cdrack-server-cache
+        target: /cache
+        volume:
+          nocopy: true
+      - /etc/localtime:/etc/localtime:ro
+    # Behind Nginx Proxy Manager, keep the Host header as sent (NPM's default):
+    # writes are refused when the browser's Origin does not match it.
+    ports:
+      - 8200:8080
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      cdrack-server-db:
+        condition: service_healthy
+    restart: unless-stopped
