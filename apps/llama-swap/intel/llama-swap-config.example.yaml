@@ -1,11 +1,30 @@
 # llama-swap model definitions (mounted at /app/config.yaml).
 #
 # One model loaded at a time, previous unloaded on swap, which is what makes a
-# 12GB card workable. `ttl` also unloads after N idle seconds. ${PORT} is
-# auto-assigned per model.
+# 12GB card workable. ${PORT} is auto-assigned per model.
 #
-# Sized for a 12GB Intel Arc B580, 64GB RAM, 6-core CPU, llama.cpp Vulkan
-# backend (~2x SYCL on Arc). Adjust quants, -c and --n-cpu-moe for other setups.
+# `smart` is the home model: preloaded at startup with the longest `ttl` (30
+# min), so it stays loaded through a working day. Any other model still swaps
+# it out on request; that model's `ttl` (long enough to cover pauses inside a
+# job) then empties the card, and `smart` reloads on its next request. `ttl`
+# only sets idle unloading, it never blocks a swap.
+#
+# Not `ttl: 0` (never unload): ComfyUI shares the B580 and nothing arbitrates
+# VRAM between containers. `smart` fills the card, so it has to idle off for
+# ComfyUI to get it (and ComfyUI's COMFY_IDLE_UNLOAD frees it the other way).
+#
+# 64K CONTEXT ON EVERY GPU MODEL: Hermes refuses any model under 64K, and the
+# same -c must be typed as the model's context in Converge (never more, or
+# clients send prompts llama-server rejects). q8 KV (--cache-type-k/v q8_0)
+# halves the cache, so 64K costs about what 32K did at f16, at a negligible
+# quality cost. The V half needs -fa on; `uncensored` runs -fa off and keeps an
+# f16 cache. After a change, check the `kv_cache` line in /logs on first load;
+# "upstream command exited prematurely" right away means it no longer fits.
+#
+# Sized for a 12GB Intel Arc B580, 64GB RAM, 6-core CPU, llama.cpp SYCL backend
+# (llama-swap :intel image). SYCL overtook Vulkan in Oct 2026: about 2x on prefill
+# and decode for `smart` and `coder`, see docs/llama-swap-sycl.md. Adjust quants,
+# -c and --n-cpu-moe for other setups.
 #
 # PICKING A MODEL: dense or MoE matters more than file size. --n-cpu-moe puts
 # routed experts in RAM and keeps attention on the GPU, so only active params
@@ -40,6 +59,11 @@
 healthCheckTimeout: 600
 logLevel: info
 
+hooks:
+  on_startup:
+    preload:
+      - "smart"
+
 models:
   # Quick chat, and orchestration for tools firing many short calls under tight
   # timeouts (Odysseus Deep Research has some hardcoded at 60s).
@@ -50,7 +74,7 @@ models:
   # in llama.cpp. Same Qwen3.x chat template and tool-calling format as `smart`.
   #
   # -fa on despite the usual Arc/Vulkan preference for off: fully on the GPU at
-  # -c 32768, FA's small compute buffer is what keeps it fitting in 12GB. With
+  # 64K, FA's small compute buffer is what keeps it fitting in 12GB. With
   # -fa off the ~4.4GB non-FA buffer causes memory pressure and TTFT collapses
   # to ~4.7s from ~0.25s. llama-bench prefers -fa off on prefill throughput, but
   # TTFT is the metric that matters for short swapping calls.
@@ -62,18 +86,22 @@ models:
       -m /models/huggingface/unsloth/Qwen3-4B-Instruct-2507-GGUF/Qwen3-4B-Instruct-2507-Q8_0.gguf
       --host 127.0.0.1 --port ${PORT}
       -ngl 99
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
       --jinja
 
   # Deep chat. 35B total / ~3B active MoE, experts in RAM via --n-cpu-moe. Slow
   # per token with slow prefill: good for quality chat, poor for many-call loops
   # (use `fast` there).
+  #
+  # 64K with q8 KV (see the header). If it no longer fits, --n-cpu-moe 33.
   "smart":
     name: "Qwen3.6-35B-A3B (smart)"
-    ttl: 300
+    ttl: 1800
     cmd: >
       /app/llama-server
       -m /models/huggingface/unsloth/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
@@ -81,10 +109,12 @@ models:
       -ngl 99
       --n-cpu-moe 32
       -t 6
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
       --jinja
 
   # TRIAL, A/B against `smart`. Ornith 1.5 (DeepReinforce, MIT, Aug 2026) is the
@@ -110,7 +140,7 @@ models:
   # --spec-type draft-mtp, so normal generation is unaffected.
   "ornith":
     name: "Ornith-1.5-35B-A3B (smart trial)"
-    ttl: 300
+    ttl: 600
     cmd: >
       /app/llama-server
       -m /models/huggingface/ornith-ai/Ornith-1.5-35B-A3B-GGUF/Ornith-1.5-35B-Q4_K_M.gguf
@@ -118,10 +148,12 @@ models:
       -ngl 99
       --n-cpu-moe 32
       -t 6
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
       --temp 0.6
       --top-p 0.95
       --top-k 20
@@ -136,7 +168,8 @@ models:
   # after raising the container memory cap in docker-compose-swap.yml to 32G.
   #
   # -fa off on the author's advice (speed issues); experts are in RAM so it is
-  # not GPU-memory-bound anyway. --repeat-penalty 1.0 and --min-p 0.01 are
+  # not GPU-memory-bound anyway. That also rules out q8 V cache, so its 64K
+  # cache stays f16; MLA keeps it small (~3.5GB at 64K, estimate). --repeat-penalty 1.0 and --min-p 0.01 are
   # required: it loops with llama.cpp's 0.05 min-p default or a non-neutral
   # rep-pen. Author defaults temp 1.0 / top-p 0.95; ~0.7 for deterministic code.
   #
@@ -149,7 +182,7 @@ models:
   # between changes.
   "uncensored":
     name: "GLM-4.7-Flash Uncensored (NEO-CODE)"
-    ttl: 300
+    ttl: 600
     cmd: >
       /app/llama-server
       -m /models/huggingface/DavidAU/GLM-4.7-Flash-Uncensored-Heretic-NEO-CODE-Imatrix-MAX-GGUF/GLM-4.7-Flash-Uncen-Hrt-NEO-CODE-MAX-imat-D_AU-IQ4_NL.gguf
@@ -157,7 +190,7 @@ models:
       -ngl 99
       --n-cpu-moe 47
       -t 6
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa off
@@ -202,10 +235,12 @@ models:
   #
   # Corollary: this sits ON the VRAM ceiling, so anything that grows the allocation
   # breaks the load outright instead of just slowing it, and always presents as the
-  # same opaque "upstream command exited prematurely". Raising -c does it. So does
+  # same opaque "upstream command exited prematurely". Raising -c does it (64K
+  # with q8 KV is meant to equal the old 32K at f16; if not, 38). So does
   # -fa off, whose compute buffer is several GB larger, which means benching FA
   # both ways here is not free: -fa off needs --n-cpu-moe raised to fit. So does a
-  # new :vulkan image with different buffer sizing. Use 38 instead if you would
+  # new image with different buffer sizing (SYCL fit 37 in the bench, but at
+  # ~10k tokens of cache, not the full 64K). Use 38 instead if you would
   # rather carry a one-layer margin than the last few percent of throughput.
   #
   # Context if this ever regresses: llama.cpp's CPU MoE path does not fully exploit
@@ -217,7 +252,7 @@ models:
   # GLM-4.7-Flash does. Route quick completions here, hard problems there.
   "coder":
     name: "Qwen3-Coder-Next 80B-A3B (coder, no-think)"
-    ttl: 300
+    ttl: 900
     cmd: >
       /app/llama-server
       -m /models/huggingface/unsloth/Qwen3-Coder-Next-GGUF/Qwen3-Coder-Next-UD-IQ4_XS.gguf
@@ -225,10 +260,12 @@ models:
       -ngl 99
       --n-cpu-moe 37
       -t 6
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
       --min-p 0.01
       --repeat-penalty 1.0
       --jinja
@@ -260,14 +297,15 @@ models:
   # 12B QAT: dense, fully on GPU, the everyday go-to. Replaced E4B (MMLU-Pro 77.2
   # vs 69.4, GPQA-D 78.8 vs 58.6, MMMU-Pro 69.1 vs 52.6 on Google's table). Dense
   # is fine here because nothing spills: 6.7GB of weights plus the 175MB mmproj
-  # plus FA compute and KV at -c 32768 should land ~9-10GB. Expect ~35 t/s (Gemma
+  # plus FA compute and q8 KV at 64K should land ~9-10GB. Expect ~35 t/s (Gemma
   # 3 12B's figure on a B580 under Vulkan): slower than E4B, faster than both MoE
   # tiers, whose experts run from RAM. -fa on for the same reason as `fast`.
   # Repo and file spell it 12B with a capital B, unlike the non-QAT repo.
   #
   # Long prompts: llama.cpp #26206 saw this 12B turn to mixed-script garbage past
   # ~5.8k prompt tokens on an Arc Pro B70 (Xe2, SYCL), sticky until reload; the
-  # 26B passed. Unreproduced and closed unfixed. If it shows up here, revert to
+  # 26B passed. Unreproduced and closed unfixed. We now run SYCL too, so test a
+  # >6k-token prompt after the switch. If it shows up here, revert to
   # E4B: unsloth/gemma-4-E4B-it-GGUF, gemma-4-E4B-it-Q5_K_M.gguf + its own mmproj.
   #
   # MTP left off: the repo ships mtp-gemma-4-12B-it.gguf (--model-draft ...
@@ -283,10 +321,12 @@ models:
       --mmproj /models/huggingface/unsloth/gemma-4-12B-it-qat-GGUF/mmproj-F16.gguf
       --host 127.0.0.1 --port ${PORT}
       -ngl 99
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
       --jinja
 
   # 26B-A4B QAT: ~26B total / ~4B active MoE, runs like `smart`. The qat repo
@@ -300,7 +340,7 @@ models:
   # but bench both ways: Gemma's sliding-window attention changes the math.
   "smart_mm":
     name: "Gemma-4-26B-A4B QAT (smart, vision)"
-    ttl: 300
+    ttl: 600
     cmd: >
       /app/llama-server
       -m /models/huggingface/unsloth/gemma-4-26B-A4B-it-qat-GGUF/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf
@@ -309,8 +349,105 @@ models:
       -ngl 99
       --n-cpu-moe 99
       -t 6
-      -c 32768
+      -c 65536
       -b 2048
       --load-mode none
       -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
       --jinja
+
+  # ── CPU tiny tier (tiny / embed) ──────────────────────────────────────────────
+  # DISABLED: an experiment kept for later; the model files are not on the host.
+  # To re-enable, download both files, then uncomment this tier and the group
+  # at the bottom (lines starting `#` plus two spaces, or `#groups:`):
+  #   sed -i -E '/CPU tiny tier/,$ s/^#(  |groups:)/\1/' <file>
+  # Small models that run on the CPU only and sit in the `cpu-tiny` group below:
+  # they load next to whatever is on the B580 and never evict it, and the big
+  # models never evict them. Point background chores here (chat titles, tags,
+  # follow-up suggestions, query rewriting, RAG embeddings) so they stop
+  # swapping out the model you are actually talking to.
+  #
+  # --device none -ngl 0: no Vulkan device at all, so not even KV or compute
+  # buffers land in VRAM. `coder` sits on the VRAM ceiling; a stray allocation
+  # from here would break its load.
+  #
+  # -t 2 -tb 4: decode is memory-bandwidth bound, so few threads lose little,
+  # and the MoE tiers read their experts from the same RAM while these run.
+  # Expect `smart`/`coder` decode to dip briefly while a tiny call is busy.
+  #
+  # RAM: ~2.5GB for `tiny` + ~1.2GB for `embed` (weights, q8 KV, buffers), on
+  # top of `coder`'s ~25GiB under the 36G container cap. --cache-ram 0 turns
+  # off llama-server's prompt cache (default up to 8GiB per server). ttl 1800
+  # frees them after 30 idle minutes; reload from ZFS ARC takes about a second.
+
+  # Qwen3-1.7B: multilingual (Dutch included, which LFM2.5-1.2B, the faster CPU
+  # pick, does not list). Hybrid thinker; --reasoning off keeps it to a direct
+  # answer. The broken thinking switch noted under `fast` is the Qwen3.5
+  # series, not this one. Q8_0 because quantization hurts this size most.
+  # -np 2 splits -c 16384 into two 8k slots, so a title and a tag call run
+  # side by side.
+#  "tiny":
+#    name: "Qwen3-1.7B (tiny, CPU)"
+#    ttl: 1800
+#    cmd: >
+#      /app/llama-server
+#      -m /models/huggingface/unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q8_0.gguf
+#      --host 127.0.0.1 --port ${PORT}
+#      --device none
+#      -ngl 0
+#      -t 2
+#      -tb 4
+#      -c 16384
+#      -np 2
+#      --load-mode none
+#      -fa on
+#      --cache-type-k q8_0
+#      --cache-type-v q8_0
+#      --cache-ram 0
+#      --reasoning off
+#      --jinja
+
+  # Qwen3-Embedding-0.6B, 1024 dimensions, /v1/embeddings. Last-token pooling
+  # is what this model needs. Every input must fit one ubatch, so -ub equals
+  # the per-slot context (-c 8192 / -np 4 = 2048 tokens, plenty for RAG
+  # chunks). Queries embed better with an instruction prefix
+  # ("Instruct: <task>\nQuery: <text>"); documents go in bare.
+#  "embed":
+#    name: "Qwen3-Embedding-0.6B (embeddings, CPU)"
+#    ttl: 1800
+#    cmd: >
+#      /app/llama-server
+#      -m /models/huggingface/Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf
+#      --host 127.0.0.1 --port ${PORT}
+#      --device none
+#      -ngl 0
+#      -t 2
+#      -tb 4
+#      -c 8192
+#      -np 4
+#      -b 2048
+#      -ub 2048
+#      --load-mode none
+#      -fa on
+#      --cache-type-k q8_0
+#      --cache-type-v q8_0
+#      --cache-ram 0
+#      --embedding
+#      --pooling last
+
+# Everything not listed here stays in llama-swap's implicit default group: one
+# model at a time, and loading one unloads every non-persistent group.
+# cpu-tiny: members load side by side (swap false), loading one leaves the GPU
+# model alone (exclusive false), and GPU loads cannot unload them (persistent).
+# Top-level `groups:` is the legacy-but-supported spelling that works on old and
+# new images; newer llama-swap also accepts it as routing.router.settings.groups
+# (never both in one file).
+#groups:
+#  "cpu-tiny":
+#    swap: false
+#    exclusive: false
+#    persistent: true
+#    members:
+#      - "tiny"
+#      - "embed"

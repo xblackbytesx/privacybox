@@ -15,6 +15,8 @@ name: llama-swap
 #   coder      -> Qwen3-Coder-Next 80B-A3B (no-think agentic code; MoE experts in RAM)
 #   fast_mm    -> Gemma-4-12B QAT        (vision; fully-GPU)
 #   smart_mm   -> Gemma-4-26B-A4B QAT    (vision; MoE experts in RAM)
+#   tiny       -> Qwen3-1.7B             (CPU only; commented out until the files exist)
+#   embed      -> Qwen3-Embedding-0.6B   (CPU only, /v1/embeddings; commented out too)
 #
 # Two ways to reach it:
 #   - From other containers on the `proxy` network (e.g. Odysseus): http://llama-swap:8080/v1
@@ -32,7 +34,12 @@ volumes:
 services:
   llama-swap:
     container_name: llama-swap
-    image: ghcr.io/mostlygeek/llama-swap:vulkan
+    # SYCL build: about 2x Vulkan on the MoE models (docs/llama-swap-sycl.md).
+    # Back to Vulkan: the :vulkan tag, and drop the environment block.
+    image: ghcr.io/mostlygeek/llama-swap:intel
+    environment:
+      # Lets llama.cpp read free VRAM on the B580 (Level Zero sysman).
+      - ZES_ENABLE_SYSMAN=1
     security_opt:
       - no-new-privileges:true
       - label:disable
