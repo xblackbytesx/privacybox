@@ -367,7 +367,8 @@ cp apps/hermes/.env.example apps/hermes/deployments/partner/.env
 ```
 
 In that `.env`: uncomment `HERMES_INSTANCE=partner`, keep `SUBDOMAIN` as is,
-and set their own `HERMES_VAULT_DIR` and a new `HERMES_API_KEY`. Add DNS
+and set their own `HERMES_VAULT_DIR` (`/media/storage/syncthing/obsidian/partner/hermes`)
+and a new `HERMES_API_KEY`. Add DNS
 records for both names if there is no wildcard. Check the result before the
 first start: `docker compose config` in that folder must show
 `name: hermes-partner`, the `hermes/partner/data` path and both hostnames.
@@ -385,8 +386,8 @@ next to the link. Compose merges it automatically, also under `manage.sh`.
 **2. Data and vault folders, then setup** (as in [Initial setup](#initial-setup)):
 
 ```
-mkdir -p /media/storage/docker/hermes/partner/data /media/storage/syncthing/obsidian/hermes-partner
-chown -R 1000:1000 /media/storage/docker/hermes/partner /media/storage/syncthing/obsidian/hermes-partner
+mkdir -p /media/storage/docker/hermes/partner/data /media/storage/syncthing/obsidian/partner/hermes
+chown -R 1000:1000 /media/storage/docker/hermes/partner /media/storage/syncthing/obsidian/partner
 docker run -it --rm -v /media/storage/docker/hermes/partner/data:/opt/data nousresearch/hermes-agent setup
 chown -R 1000:1000 /media/storage/docker/hermes/partner
 ```
@@ -402,9 +403,13 @@ docker exec -it hermes hermes profile delete <name>
 **The vault is per person too.** `/vault` is the agent's notebook and, through
 `HERMES_WRITE_SAFE_ROOT`, the only place it may write; its memory (`SOUL.md`,
 `memories/USER.md`, `memories/MEMORY.md`, sessions) stays in the data folder.
-Never point `HERMES_VAULT_DIR` at another person's folder. To read the notes in
-Obsidian, add the folder in Syncthing and share it with that person's devices
-only. If they don't use Obsidian, keep the folder unsynced: it is still the
+Keep each person's vault under a folder of their own, `obsidian/<name>/hermes`,
+and never nest it inside another person's synced folder: Syncthing shares
+whole folders, so `obsidian/hermes/<name>` would sync their notes to your
+devices and put them in reach of your Hermes. Never point `HERMES_VAULT_DIR` at
+another person's folder. To read the notes in Obsidian, share `obsidian/<name>`
+in Syncthing with that person's devices only; as their own vault it shows
+`hermes/` as a subfolder, while the agent still sees only that subfolder. If they don't use Obsidian, keep the folder unsynced: it is still the
 write area. It is outside privacybox backups, so an unsynced vault has no copy
 anywhere else.
 
