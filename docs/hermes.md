@@ -70,11 +70,33 @@ In `/media/storage/docker/hermes/data/config.yaml`:
 ```yaml
 model:
   provider: custom
+  # context_length: 32768   # only when the provider does not state the window
 terminal:
   backend: local
 security:
   allow_private_urls: false
 ```
+
+Hermes summarizes old history at about 75% of the model's context window,
+keeping the last 20 messages, so it needs to know that window. It reads it
+from the provider's `/v1/models` (`context_length`). **Converge states it per
+model** once each model's context is set there (see [converge.md](converge.md)),
+so leave `context_length` out and every model gets its own window.
+
+**Hermes needs at least 64K.** A model with a smaller window fails at the
+start of every turn with `ValueError: Model ... has a context window of 32,768
+tokens, which is below the minimum 64,000`. Raise that model's `-c` in
+llama-swap (every GPU model there runs 65536, with q8 KV) and its context
+in Converge. Do not set `context_length` above the real `-c` to get past the
+check: Hermes then sends prompts llama-server rejects.
+
+Set `context_length` only for a provider that states none, such as LiteLLM in
+front of llama-swap. Hermes then falls back to 256K, sends long sessions (a
+Matrix room with history) until llama-server rejects them, and says so in the
+chat: `Context: 256K tokens (fallback not a detected limit ...)`. The value is
+global, so it caps every model on that provider: use the smallest window
+among them (llama-swap's `-c`). `/compress` in a chat compacts by hand, `/new`
+starts over.
 
 `terminal.backend: local` is the least-privilege choice **because** this is a
 container: commands execute inside Hermes's own namespace. The `docker` backend would
@@ -191,8 +213,9 @@ and only returns a status. If the second call succeeds without a key, stop the a
 ## API server
 
 Other apps reach Hermes at `https://hermes-api.privacy.box/v1` with
-`HERMES_API_KEY` as the API key and `hermes-agent` as the model name. Create a DNS
-record for `HERMES_API_SUBDOMAIN` if your domain has no wildcard.
+`HERMES_API_KEY` as the API key and `hermes-agent` as the model name. The API's
+hostname is the dashboard's with `-api` appended (`api.<domain>` when
+`SUBDOMAIN` is empty). Create a DNS record for it if your domain has no wildcard.
 
 - **It has its own hostname and router.** 8642 is never published on the host.
 - **It has no `basic-auth@file`.** Clients authenticate with
@@ -202,9 +225,6 @@ record for `HERMES_API_SUBDOMAIN` if your domain has no wildcard.
   exposed API servers alongside dashboards in the June 2026 campaign quoted above.
 - **`API_SERVER_KEY` in `/opt/data/.env` overrides `HERMES_API_KEY`.** Hermes logs a
   stage2 warning when both are set. Keep it in `apps/hermes/.env` only.
-- **An unset `HERMES_API_SUBDOMAIN` gives the rule ``Host(`.<domain>`)``.** Let's
-  Encrypt rejects that name, and `sniStrict` then fails the handshake with
-  `unrecognized name`.
 - **`API_SERVER_CORS_ORIGINS` is unset.** Server-to-server clients do not need CORS.
   For a browser client, add an explicit origin instead of `*`.
 
@@ -298,6 +318,119 @@ Then send a **new** message: anything sent before E2EE was active stays undecryp
 - **A blocked-URL or SSRF error on connect** is the same `allow_private_urls` guard
   as check 5 above, since `matrix.privacy.box` resolves to an RFC1918 address
   in-house. Only change it after seeing that error.
+
+## More people
+
+Hermes keeps one memory per Hermes home (`USER.md`, `MEMORY.md`), shared by
+everyone who messages that bot. Allowing a second person in
+`MATRIX_ALLOWED_USERS` gives them your memory. Hermes profiles separate memory
+but not access: all profiles in one container share the terminal and the data
+folder, so one agent can read the other's `.env`, sessions and keys.
+
+So every person gets their own deployment of this same stack, the way
+`apps/ghost/deployments/` works: own container, data folder, vault, Matrix bot,
+dashboard and API key. One name per person drives it: `HERMES_INSTANCE=<name>`
+makes the project, container and Traefik routers `hermes-<name>` and the data
+folder `$DOCKER_ROOT/hermes/<name>/data`. The main deployment (`apps/hermes`)
+is yours and leaves it unset, which keeps plain `hermes` and
+`$DOCKER_ROOT/hermes/data`. An idle deployment costs a few hundred MB; the
+models are shared through llama-swap.
+
+Hostnames follow `SUBDOMAIN`, then `-<instance>`, then `-api` for the API, so
+every name stays one label deep and one `*.<domain>` wildcard covers them all:
+
+| `SUBDOMAIN` | `HERMES_INSTANCE` | Dashboard | API |
+|---|---|---|---|
+| `hermes` | unset | `hermes.<domain>` | `hermes-api.<domain>` |
+| `hermes` | `partner` | `hermes-partner.<domain>` | `hermes-partner-api.<domain>` |
+| empty | unset | `<domain>` | `api.<domain>` |
+| empty | `partner` | `partner.<domain>` | `partner-api.<domain>` |
+
+| Per deployment | Main (yours) | Example `partner` |
+|---|---|---|
+| Folder | `apps/hermes` | `apps/hermes/deployments/partner` (gitignored) |
+| Container | `hermes` | `hermes-partner` |
+| Data | `$DOCKER_ROOT/hermes/data` | `$DOCKER_ROOT/hermes/partner/data` |
+| Dashboard | `hermes.privacy.box` | `hermes-partner.privacy.box` |
+| API | `hermes-api.privacy.box` | `hermes-partner-api.privacy.box` |
+| Matrix bot | `@hermes` | `@hermes-partner` |
+
+Per person, on the host:
+
+**1. The deployment folder.** The compose file is a link, so every deployment
+runs the same stack:
+
+```
+mkdir -p apps/hermes/deployments/partner
+ln -s ../../docker-compose.yml apps/hermes/deployments/partner/docker-compose.yml
+cp apps/hermes/.env.example apps/hermes/deployments/partner/.env
+```
+
+In that `.env`: uncomment `HERMES_INSTANCE=partner`, keep `SUBDOMAIN` as is,
+and set their own `HERMES_VAULT_DIR` and a new `HERMES_API_KEY`. Add DNS
+records for both names if there is no wildcard. Check the result before the
+first start: `docker compose config` in that folder must show
+`name: hermes-partner`, the `hermes/partner/data` path and both hostnames.
+
+The data stays under `$DOCKER_ROOT/hermes/`, not a `hermes-<name>` folder of
+its own, because backups take the data tree from the app path
+(`hermes/deployments/<name>` belongs to `$DOCKER_ROOT/hermes`).
+
+Name the folder after `HERMES_INSTANCE`. The link is relative, so the folder must sit exactly at
+`apps/hermes/deployments/<name>`. Never edit the linked file for one person:
+put their difference (an extra mount, another memory limit, a pinned image
+while you try an update on yourself first) in a `docker-compose.override.yml`
+next to the link. Compose merges it automatically, also under `manage.sh`.
+
+**2. Data and vault folders, then setup** (as in [Initial setup](#initial-setup)):
+
+```
+mkdir -p /media/storage/docker/hermes/partner/data /media/storage/syncthing/obsidian/hermes-partner
+chown -R 1000:1000 /media/storage/docker/hermes/partner /media/storage/syncthing/obsidian/hermes-partner
+docker run -it --rm -v /media/storage/docker/hermes/partner/data:/opt/data nousresearch/hermes-agent setup
+chown -R 1000:1000 /media/storage/docker/hermes/partner
+```
+
+Coming from a profile in your deployment? Copy it in instead of `setup`, then
+delete it there:
+
+```
+cp -a /media/storage/docker/hermes/data/profiles/<name>/. /media/storage/docker/hermes/partner/data/
+docker exec -it hermes hermes profile delete <name>
+```
+
+**The vault is per person too.** `/vault` is the agent's notebook and, through
+`HERMES_WRITE_SAFE_ROOT`, the only place it may write; its memory (`SOUL.md`,
+`memories/USER.md`, `memories/MEMORY.md`, sessions) stays in the data folder.
+Never point `HERMES_VAULT_DIR` at another person's folder. To read the notes in
+Obsidian, add the folder in Syncthing and share it with that person's devices
+only. If they don't use Obsidian, keep the folder unsynced: it is still the
+write area. It is outside privacybox backups, so an unsynced vault has no copy
+anywhere else.
+
+**3. Their Hermes home**, `/media/storage/docker/hermes/partner/data/`:
+`config.yaml` as for yours, and `.env` (chmod 600) with their own dashboard
+login (`HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `_PASSWORD`, `_SECRET`), their
+own LLM key (a Converge key per person counts usage per person) and their own
+Matrix bot: steps 1 to 3 of [Matrix](#matrix) with `-u hermes-partner`, and
+`MATRIX_ALLOWED_USERS` set to that person only. Two people never share a bot:
+the token is bound to one device and its encryption store.
+
+**4. Start and check:**
+
+```
+./manage.sh --start --app hermes/deployments/partner
+docker exec hermes-partner ls /opt/data      # only their files
+```
+
+Then run [Verify the deployment](#verify-the-deployment) against their names,
+and store their recovery key as in [Matrix](#matrix) step 5.
+
+**Backups.** `$DOCKER_ROOT/hermes` holds every deployment's data and is archived
+as one tree, so list every deployment in `DEPLOYED_APPS`
+(`hermes, hermes/deployments/partner`). They are then stopped together; a
+deployment left out keeps writing while the tree is archived, and the backup
+fails.
 
 ## Obsidian
 

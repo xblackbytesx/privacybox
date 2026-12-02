@@ -1,4 +1,12 @@
-name: hermes
+name: hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}
+
+# One compose for every Hermes deployment. The main one (apps/hermes, yours)
+# leaves HERMES_INSTANCE unset: project and container `hermes`, data in
+# $DOCKER_ROOT/hermes/data. Another person is a deployment under
+# apps/hermes/deployments/<name>/ whose .env sets HERMES_INSTANCE=<name>:
+# project, container and routers `hermes-<name>`, data in
+# $DOCKER_ROOT/hermes/<name>/data. Hostnames: SUBDOMAIN, then -<instance>,
+# then -api for the API; table in docs/hermes.md, "More people".
 
 networks:
   proxy:
@@ -11,7 +19,7 @@ volumes:
     driver_opts:
       type: none
       o: bind
-      device: ${DOCKER_ROOT}/hermes/data
+      device: ${DOCKER_ROOT}/hermes/${HERMES_INSTANCE:+${HERMES_INSTANCE}/}data
   hermes-vault:
     driver: local
     driver_opts:
@@ -21,7 +29,7 @@ volumes:
 
 services:
   hermes:
-    container_name: hermes
+    container_name: hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}
     image: nousresearch/hermes-agent:latest
     security_opt:
       - no-new-privileges:true
@@ -43,21 +51,21 @@ services:
       - proxy
     labels:
       - traefik.enable=true
-      - traefik.http.routers.hermes-secure.entrypoints=websecure
-      - traefik.http.routers.hermes-secure.rule=Host(`${SUBDOMAIN:+${SUBDOMAIN}.}${DOMAIN}`)
-      - traefik.http.routers.hermes-secure.tls=true
-      - traefik.http.routers.hermes-secure.tls.certresolver=${CERT_RESOLVER}
-      - traefik.http.routers.hermes-secure.service=hermes
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-secure.entrypoints=websecure
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-secure.rule=Host(`${SUBDOMAIN:-${HERMES_INSTANCE:+${HERMES_INSTANCE}.}}${SUBDOMAIN:+${HERMES_INSTANCE:+-${HERMES_INSTANCE}}.}${DOMAIN}`)
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-secure.tls=true
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-secure.tls.certresolver=${CERT_RESOLVER}
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-secure.service=hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}
       # basic-auth is appended only while HERMES_BASIC_AUTH is non-empty.
-      - traefik.http.routers.hermes-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file,gzip-compress@file${HERMES_BASIC_AUTH:+,basic-auth@file}
-      - traefik.http.services.hermes.loadbalancer.server.port=9119
-      - traefik.http.routers.hermes-api-secure.entrypoints=websecure
-      - traefik.http.routers.hermes-api-secure.rule=Host(`${HERMES_API_SUBDOMAIN}.${DOMAIN}`)
-      - traefik.http.routers.hermes-api-secure.tls=true
-      - traefik.http.routers.hermes-api-secure.tls.certresolver=${CERT_RESOLVER}
-      - traefik.http.routers.hermes-api-secure.service=hermes-api
-      - traefik.http.routers.hermes-api-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file,gzip-compress@file
-      - traefik.http.services.hermes-api.loadbalancer.server.port=8642
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file,gzip-compress@file${HERMES_BASIC_AUTH:+,basic-auth@file}
+      - traefik.http.services.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}.loadbalancer.server.port=9119
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api-secure.entrypoints=websecure
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api-secure.rule=Host(`${SUBDOMAIN:-${HERMES_INSTANCE:+${HERMES_INSTANCE}-}}${SUBDOMAIN:+${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-}api.${DOMAIN}`)
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api-secure.tls=true
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api-secure.tls.certresolver=${CERT_RESOLVER}
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api-secure.service=hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api
+      - traefik.http.routers.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file,gzip-compress@file
+      - traefik.http.services.hermes${HERMES_INSTANCE:+-${HERMES_INSTANCE}}-api.loadbalancer.server.port=8642
     deploy:
       resources:
         limits:
