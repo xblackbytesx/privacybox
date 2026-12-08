@@ -9,6 +9,7 @@ apps/traefik/data/config.yml
 apps/traefik/data/traefik.yaml
 apps/traefik/data/config.yaml
 apps/ghost/deployments
+apps/hermes/deployments
 apps/nginx-static/deployments
 apps/wordpress/deployments
 apps/matrix-synapse/well-known
@@ -18,6 +19,7 @@ apps/lemmy/lemmy.hjson
 apps/synapse/mas-config.yaml
 apps/synapse/livekit.yaml
 apps/netbird/config.yaml
+apps/ntfy/server.yml
 apps/gitea/daemon.json
 apps/gluetun/nginx-custom-proxy.conf
 **/update-jellyfin.sh

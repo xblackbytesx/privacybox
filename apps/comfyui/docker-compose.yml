@@ -11,7 +11,7 @@ volumes:
     driver_opts:
       type: none
       o: bind
-      device: ${DOCKER_ROOT}/comfyui/model-storage/models
+      device: ${COMFYUI_MODELS_DIR:-${DOCKER_ROOT}/comfyui/model-storage/models}
   comfyui-input:
     driver: local
     driver_opts:
@@ -35,7 +35,7 @@ volumes:
     driver_opts:
       type: none
       o: bind
-      device: ${DOCKER_ROOT}/comfyui/model-storage/cache
+      device: ${COMFYUI_CACHE_DIR:-${DOCKER_ROOT}/comfyui/model-storage/cache}
 
 services:
   comfyui:

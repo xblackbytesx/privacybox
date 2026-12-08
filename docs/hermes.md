@@ -75,7 +75,19 @@ terminal:
   backend: local
 security:
   allow_private_urls: false
+webapp:
+  enabled: true
+  host: 0.0.0.0    # Traefik reaches it over the proxy network; no host port
+  port: 9119
 ```
+
+`setup` does not write the `webapp:` block. Without it the dashboard listens
+inside the container only, and Traefik answers `Bad Gateway`. Hermes also
+refuses `0.0.0.0` without a login (`Webapp unavailable: Refusing to bind
+dashboard to 0.0.0.0`): set `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`,
+`_PASSWORD` and `_SECRET` in the Hermes `.env` first. `setup` also writes an
+`API_SERVER_KEY` there; remove it, or it overrides `HERMES_API_KEY` (stage2
+warns `API_SERVER_KEY is set in both`).
 
 Hermes summarizes old history at about 75% of the model's context window,
 keeping the last 20 messages, so it needs to know that window. It reads it
@@ -414,7 +426,8 @@ write area. It is outside privacybox backups, so an unsynced vault has no copy
 anywhere else.
 
 **3. Their Hermes home**, `/media/storage/docker/hermes/partner/data/`:
-`config.yaml` as for yours, and `.env` (chmod 600) with their own dashboard
+`config.yaml` as for yours, `webapp:` block included, and `.env` (chmod 600,
+no `API_SERVER_KEY`) with their own dashboard
 login (`HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `_PASSWORD`, `_SECRET`), their
 own LLM key (a Converge key per person counts usage per person) and their own
 Matrix bot: steps 1 to 3 of [Matrix](#matrix) with `-u hermes-partner`, and
@@ -476,6 +489,11 @@ run when something misbehaves after an image bump.
 explicit that sessions and memory stores are not designed for concurrent writes. In
 practice that means: do not run a second container, and do not run `gateway run` on
 the host against the same `~/.hermes`.
+
+**A Nous "Sign in" badge in the dashboard without a Nous account** comes from a
+`nous` entry under `providers` in `/opt/data/auth.json`, a leftover of a setup that
+started on Nous. With the container stopped, back up the file and set `providers`
+to `{}` and `active_provider` to `null`.
 
 ## Widening it later
 

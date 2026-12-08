@@ -50,6 +50,15 @@ For OpenAI pick `max_completion_tokens` as the token field and Responses API
 "Native"; leave the rest on "Translate". Then Import models, grant them under
 People, Access, and create a key per client under Keys.
 
+Set each model's **context** (the number field on its row) to the window the
+upstream actually serves. `/v1/models` then lists it as `context_length`, and
+clients such as Hermes size their history by it instead of guessing (Hermes
+guesses 256K). Import fills it in when the upstream states it (OpenRouter
+does); llama-swap, OpenAI and Gemini do not, so type those: for llama-swap
+it is that model's `-c` (65536 for every model here), not the model's
+maximum. Empty is unknown and leaves the field out. Never type more
+than `-c`: clients then send prompts llama-server rejects.
+
 ## Moving a client off LiteLLM
 
 1. Create a key for that client (Keys, optionally "Only some models").

@@ -3,15 +3,16 @@
 # One model loaded at a time, previous unloaded on swap, which is what makes a
 # 12GB card workable. ${PORT} is auto-assigned per model.
 #
-# `smart` is the home model: preloaded at startup with the longest `ttl` (30
-# min), so it stays loaded through a working day. Any other model still swaps
-# it out on request; that model's `ttl` (long enough to cover pauses inside a
-# job) then empties the card, and `smart` reloads on its next request. `ttl`
-# only sets idle unloading, it never blocks a swap.
+# The home model is preloaded at startup with the longest `ttl` (30 min), so it
+# stays loaded through a working day. Any other model still swaps it out on
+# request; that model's `ttl` (long enough to cover pauses inside a job) then
+# empties the card, and the home model reloads on its next request. `ttl` only
+# sets idle unloading, it never blocks a swap. The home model is `smart`; to
+# promote a trial instead, swap the preload name and the two ttls.
 #
 # Not `ttl: 0` (never unload): ComfyUI shares the B580 and nothing arbitrates
-# VRAM between containers. `smart` fills the card, so it has to idle off for
-# ComfyUI to get it (and ComfyUI's COMFY_IDLE_UNLOAD frees it the other way).
+# VRAM between containers. The home model fills the card, so it has to idle off
+# for ComfyUI to get it (and ComfyUI's COMFY_IDLE_UNLOAD frees it the other way).
 #
 # 64K CONTEXT ON EVERY GPU MODEL: Hermes refuses any model under 64K, and the
 # same -c must be typed as the model's context in Converge (never more, or
@@ -40,7 +41,7 @@
 # The <source> segment is new: models come from more than HuggingFace now. An
 # older tree is /models/<owner>/<repo>/ and needs a one-time re-shape (the dot
 # name keeps the new directory out of the glob; safe to re-run):
-#   cd $DOCKER_ROOT/llama-swap/models
+#   cd $LLM_MODELS_DIR
 #   [ -d huggingface ] || { mkdir .hf && mv */ .hf/ && mv .hf huggingface; }
 #
 # --jinja on every model: without it llama.cpp ignores the GGUF's own chat
@@ -117,36 +118,51 @@ models:
       --cache-type-v q8_0
       --jinja
 
-  # TRIAL, A/B against `smart`. Ornith 1.5 (DeepReinforce, MIT, Aug 2026) is the
-  # same Qwen3.5-MoE architecture and size as `smart` (40 layers, 256 experts, 8
-  # routed + 1 shared, ~3B active), RL-tuned for agentic coding. Its self-reported
-  # table beats Qwen3.6-35B-A3B (SWE-bench Verified 79 vs 73.4, Terminal-Bench 2.1
-  # 67.8 vs 52.5, GPQA-D 89.2 vs 86), but nobody outside the lab has reproduced it
-  # and it publishes no general chat or knowledge scores. If it wins, move this
-  # cmd under `smart` and delete the entry, so clients never change model name.
+  # TRIAL SLOT for `smart`. A `<tier>-next` entry is where a candidate for that
+  # tier is tried; the model in it changes, the name stays. Now: the first vision
+  # model at `smart` size.
+  # Qwen4-35B-A3B (Qwen, Apache 2.0, 2026-12-04): same expert layout as `smart`
+  # (40 layers, 256 experts, 8 routed + 1 shared, width 512), plus a ~20.5B
+  # n-gram embedding table (PLE) and a new sparse attention layer every 4th
+  # layer. No published comparison with Qwen3.6 yet. Needs llama.cpp with PR
+  # #33626 (merged 2026-12-03), so pull the llama-swap image first. Whether SYCL
+  # runs the new attention on the GPU is unverified: compare llama-bench with
+  # `smart` before trusting the timings. If it wins, move this cmd under `smart`.
   #
-  # Official Q4_K_M (21.7GB); the repo ships standard K-quants only. Text-only
-  # like `smart`, so its 903MB mmproj is skipped. --n-cpu-moe 32 is `smart`'s
-  # tuned value and should carry over, but Q4_K_M keeps some ffn_down at Q6_K, so
-  # per-layer expert size differs from UD-Q4_K_XL. If it dies with "upstream
-  # command exited prematurely", raise it to 33 or 34.
+  # Unsloth UD-Q4_K_XL, two parts (36.2GB); point -m at part 1. mmproj-F16 adds
+  # images (llama.cpp documents no video input yet).
   #
-  # --temp 0.6 --top-p 0.95 --top-k 20 are the author's general-task defaults,
-  # set server-side because sampling matters here: one independent 12GB-card
-  # test saw the stock model refuse at a 0.8 temperature. Clients can override.
+  # -ot per_layer_token_embd=CPU keeps the PLE table off the card. --load-mode
+  # none like the others: Unsloth's mmap made the CPU experts page in from disk
+  # during the first prompt (Hermes, 11.5k tokens: 158s at ~70 t/s, where
+  # llama-bench reads the file up front and does ~340 t/s). PLE then follows the
+  # default --lazy-mode auto, as in the bench. --n-cpu-moe 34 is `smart`'s value
+  # plus room for the mmproj and the new attention; raise it on "upstream
+  # command exited prematurely".
   #
-  # No MTP: the release ships an untrained MTP head (~13% draft acceptance,
-  # ornith-ai discussion #10). Those tensors are in the GGUF but only read with
-  # --spec-type draft-mtp, so normal generation is unaffected.
-  "ornith":
-    name: "Ornith-1.5-35B-A3B (smart trial)"
+  # Sampling is Qwen's thinking default. Without reasoning (Hermes), Qwen advises
+  # temp 0.7, top-p 0.8, presence-penalty 1.5. No MTP: the head is in the file
+  # but only read with --spec-type draft-mtp, untested on Arc.
+  #
+  # First trial (2026-12-04): fast in the playgrounds, but Hermes' first reply
+  # took very long (later turns were fine) and its Dutch was weaker than
+  # `smart`'s. Reasoning off was faster but noticeably dumber. Kept as a trial.
+  # --load-mode none (2026-12-05) helped only part of it: the first 2048 tokens
+  # after a load still take ~45s (warm-up), then ~370 t/s. Worse, some later
+  # turns reprocess the whole ~12k prompt (33s) instead of reusing the cache.
+  # The template rejects reasoning_effort "minimal" (low, high, xhigh only).
+  # Parked until llama.cpp support for this architecture matures.
+  "smart-next":
+    name: "Qwen4-35B-A3B (smart trial, vision)"
     ttl: 600
     cmd: >
       /app/llama-server
-      -m /models/huggingface/ornith-ai/Ornith-1.5-35B-A3B-GGUF/Ornith-1.5-35B-Q4_K_M.gguf
+      -m /models/huggingface/unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+      --mmproj /models/huggingface/unsloth/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf
       --host 127.0.0.1 --port ${PORT}
       -ngl 99
-      --n-cpu-moe 32
+      --n-cpu-moe 34
+      -ot per_layer_token_embd=CPU
       -t 6
       -c 65536
       -b 2048
@@ -154,9 +170,10 @@ models:
       -fa on
       --cache-type-k q8_0
       --cache-type-v q8_0
-      --temp 0.6
+      --temp 1.0
       --top-p 0.95
       --top-k 20
+      --min-p 0.0
       --jinja
 
   # DavidAU abliterated + NEO-CODE code-imatrix build of GLM-4.7-Flash. 30B-A3B
@@ -195,6 +212,53 @@ models:
       --load-mode none
       -fa off
       --min-p 0.01
+      --repeat-penalty 1.0
+      --jinja
+
+  # TRIAL SLOT for `uncensored` (see `smart-next`).
+  # Qwen4-35B-A3B-Unbound v1.0 (nokeep, Apache-2.0, 2026-12-06): refusals
+  # removed from Qwen4-35B-A3B across attention and all experts; same
+  # architecture as `smart-next`, vision included. Publisher's numbers, run on
+  # BF16 only: refusals 37% -> 0.3%, MMLU and GPQA about level with stock. No
+  # Dutch figures. It follows harmful instructions: keep it behind your own
+  # clients, never a shared or public endpoint.
+  #
+  # Q4_K_M (37.3GB), the only quant the publisher smoke-tested: part 1 is the
+  # model (23.2GB), part 2 the PLE table (14.1GB); -m names part 1 and llama.cpp
+  # finds part 2. IQ4_XS (32.2GB) if RAM gets tight. Q5_K_M (43.1GB) runs into the 36G cap.
+  # mmproj-Q8_0 (614MB) saves ~300MB of VRAM over BF16.
+  #
+  # Load flags as `smart-next`: --load-mode none (mmap stalled the first
+  # prompt), PLE table on the CPU, --n-cpu-moe 34. Same arch, so expect the same
+  # warm-up on the first prompt after a load. Sampling per the publisher; keep
+  # repeat-penalty at or below 1.05. Thinking via reasoning_effort high, low or
+  # off (the template rejects "minimal"). No MTP.
+  #
+  # First trial (2026-12-07): decode only ~10.5 t/s in llama-bench against ~35
+  # for `smart-next` (same arch, flags and build), prefill fine. Suspected: a
+  # bf16 tensor nokeep keeps (ple_conv1d) that SYCL runs on the CPU, unverified.
+  # Retry with another quantizer's GGUF of this model.
+  "uncensored-next":
+    name: "Qwen4-35B-A3B Unbound (uncensored trial, vision)"
+    ttl: 600
+    cmd: >
+      /app/llama-server
+      -m /models/huggingface/nokeepai/Qwen4-35B-A3B-Unbound-GGUF/Q4_K_M/Qwen4-35B-A3B-Unbound-Q4_K_M-00001-of-00002.gguf
+      --mmproj /models/huggingface/nokeepai/Qwen4-35B-A3B-Unbound-GGUF/mmproj-Q8_0.gguf
+      --host 127.0.0.1 --port ${PORT}
+      -ngl 99
+      --n-cpu-moe 34
+      -ot per_layer_token_embd=CPU
+      -t 6
+      -c 65536
+      -b 2048
+      --load-mode none
+      -fa on
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+      --temp 0.7
+      --top-p 0.95
+      --top-k 20
       --repeat-penalty 1.0
       --jinja
 

@@ -50,6 +50,33 @@ export AUTH="Authorization: Bearer $TOKEN"
 
 ## Users
 
+Simplest way to add someone: create the account yourself with a generated
+password and hand over the login. No token needed, it uses the shared secret.
+
+```
+openssl rand -base64 18                     # strong password
+docker exec -it synapse-app register_new_matrix_user \
+  -c /data/homeserver.yaml -u bob --no-admin http://localhost:8008
+```
+
+To keep users from changing it to something weak later, enforce a policy in
+`homeserver.yaml`. It applies to registration and password changes:
+
+```
+password_config:
+  policy:
+    enabled: true
+    minimum_length: 12
+    require_digit: true
+    require_lowercase: true
+    require_uppercase: true
+```
+
+Restart `synapse-app` and confirm a short password is rejected, since a
+misindented block is silently ignored.
+
+Through the admin API:
+
 ```
 # create or update, omit "admin" for a normal user
 curl -XPUT -H "$AUTH" $MXHOST/_synapse/admin/v2/users/@bob:DOMAIN.TLD \

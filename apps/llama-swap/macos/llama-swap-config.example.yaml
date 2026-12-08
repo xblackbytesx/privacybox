@@ -6,8 +6,8 @@
 # and the OpenCode wiring are in docs/llama-swap-macos.md.
 #
 # Sized for a MacBook Pro M4 Max with 36GB unified memory, llama.cpp Metal
-# backend. `smart` and `ornith` match apps/llama-swap/intel/ so clients keep the
-# same model ids on either machine; only the base URL differs. `dense` is
+# backend. `smart` matches apps/llama-swap/intel/ so clients keep the
+# same model id on either machine; only the base URL differs. `dense` is
 # Mac-only: a dense model has no experts to offload, so it cannot run on the
 # 12GB B580, but here all of it sits in ~410GB/s unified memory.
 #
@@ -98,25 +98,4 @@ models:
       --top-p 0.95
       --top-k 20
       --min-p 0.0
-      --jinja
-
-  # TRIAL, mirroring intel's `ornith`: same architecture and size as `smart`,
-  # RL-tuned for agentic coding, benchmarks self-reported only. Whichever wins
-  # the A/B on intel should win here too; then move its cmd under `smart` and
-  # delete this entry so clients never change model id.
-  #
-  # Official Q4_K_M (20.2GiB), same memory budget as `smart`. Author sampling.
-  "ornith":
-    name: "Ornith-1.5-35B-A3B (smart trial)"
-    ttl: 900
-    cmd: >
-      ${server}
-      -m ${models}/huggingface/ornith-ai/Ornith-1.5-35B-A3B-GGUF/Ornith-1.5-35B-Q4_K_M.gguf
-      -ngl 99
-      -c 131072
-      -b 2048
-      -fa on
-      --temp 0.6
-      --top-p 0.95
-      --top-k 20
       --jinja

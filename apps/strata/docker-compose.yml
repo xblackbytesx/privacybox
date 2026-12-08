@@ -1,0 +1,67 @@
+name: strata
+
+# PARKED after a 2026-11-29 trial (2-4 tok/s on the B580): Strata
+# (github.com/Niko1221/Strata) serving Qwen3.8-Flash-Next through its SYCL
+# engine. It shares the card with llama-swap, so stop llama-swap first.
+# Result, prep, API and teardown: docs/strata.md.
+
+volumes:
+  strata-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOCKER_ROOT}/strata/data
+  strata-model:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${STRATA_MODEL_DIR}
+
+services:
+  strata:
+    container_name: strata
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.22-sycl}
+    security_opt:
+      - no-new-privileges:true
+      - label:disable
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID}"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    shm_size: 2gb
+    stop_grace_period: 2m
+    environment:
+      FAMILY: qwen
+      MODEL: ${STRATA_MODEL:-IQ2_XS}
+      MODEL_PATH: /models
+      CONTEXT: ${STRATA_CONTEXT:-32k}
+      PARALLEL: ${STRATA_PARALLEL:-1}
+      VISION: "off"
+      TUNE: skip
+      DRAFTING: ${STRATA_DRAFTING:-off}
+      API_KEY: ${STRATA_API_KEY:?set STRATA_API_KEY in .env}
+      STRATA_UPDATE_CHECK: "0"
+      STRATA_RAM_KEEP_GIB: ${STRATA_RAM_KEEP_GIB:-10}
+      STRATA_MIRROR_MIB: ${STRATA_MIRROR_MIB:-29696}
+    volumes:
+      - strata-data:/data
+      - strata-model:/models:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "11431:8080"
+    labels:
+      - "traefik.enable=false"
+    deploy:
+      resources:
+        limits:
+          # CPU only. Strata's docs say not to set a memory limit: it pins the
+          # expert mirror and sizes it from the cgroup. STRATA_RAM_KEEP_GIB is
+          # the RAM guard instead.
+          cpus: "10.0"
+    restart: "no"
