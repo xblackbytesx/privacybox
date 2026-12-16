@@ -1,0 +1,81 @@
+name: tabidachi-legacy
+
+networks:
+  proxy:
+    name: proxy
+    external: true
+  internal:
+    internal: true
+
+volumes:
+  tabidachi-legacy-database:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOCKER_ROOT}/tabidachi-legacy/database
+  tabidachi-legacy-uploads:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOCKER_ROOT}/tabidachi-legacy/uploads
+
+services:
+  tabidachi-legacy-db:
+    container_name: tabidachi-legacy-db
+    image: postgres:17-alpine
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+    labels:
+      - "traefik.enable=false"
+    environment:
+      POSTGRES_USER: tabidachi
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: tabidachi
+    volumes:
+      - tabidachi-legacy-database:/var/lib/postgresql/data
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tabidachi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  tabidachi-legacy-app:
+    container_name: tabidachi-legacy-app
+    image: ghcr.io/xblackbytesx/tabidachi-legacy:${TABIDACHI_VERSION:-1.12.4}
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+      - proxy
+    environment:
+      DATABASE_URL: postgres://tabidachi:${DB_PASSWORD}@tabidachi-legacy-db:5432/tabidachi?sslmode=disable
+      SESSION_SECRET: ${SESSION_SECRET}
+      CSRF_AUTH_KEY: ${CSRF_AUTH_KEY}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+      PORT: "8080"
+      SECURE_COOKIES: ${SECURE_COOKIES:-true}
+      PEXELS_API_KEY: ${PEXELS_API_KEY:-}
+      UNSPLASH_ACCESS_KEY: ${UNSPLASH_ACCESS_KEY:-}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+    volumes:
+      - tabidachi-legacy-uploads:/app/data/uploads
+      - /etc/localtime:/etc/localtime:ro
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.tabidachi-legacy-app-secure.entrypoints=websecure
+      - traefik.http.routers.tabidachi-legacy-app-secure.rule=Host(`${SUBDOMAIN}.${DOMAIN}`)
+      - traefik.http.routers.tabidachi-legacy-app-secure.tls=true
+      - traefik.http.routers.tabidachi-legacy-app-secure.tls.certresolver=${CERT_RESOLVER}
+      - traefik.http.routers.tabidachi-legacy-app-secure.service=tabidachi-legacy-app
+      - traefik.http.routers.tabidachi-legacy-app-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file,gzip-compress@file
+      - traefik.http.services.tabidachi-legacy-app.loadbalancer.server.port=8080
+    depends_on:
+      tabidachi-legacy-db:
+        condition: service_healthy
+    restart: unless-stopped

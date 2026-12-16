@@ -13,13 +13,13 @@ volumes:
     driver_opts:
       type: none
       o: bind
-      device: ${DOCKER_ROOT}/tabidachi/database
-  tabidachi-uploads:
+      device: ${DOCKER_ROOT:?set DOCKER_ROOT in .env}/tabidachi/database
+  tabidachi-data:
     driver: local
     driver_opts:
       type: none
       o: bind
-      device: ${DOCKER_ROOT}/tabidachi/uploads
+      device: ${DOCKER_ROOT:?set DOCKER_ROOT in .env}/tabidachi/data
 
 services:
   tabidachi-db:
@@ -27,13 +27,19 @@ services:
     image: postgres:17-alpine
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+      - FOWNER
+      - SETGID
+      - SETUID
     networks:
       - internal
-    labels:
-      - "traefik.enable=false"
     environment:
       POSTGRES_USER: tabidachi
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       POSTGRES_DB: tabidachi
     volumes:
       - tabidachi-database:/var/lib/postgresql/data
@@ -43,38 +49,53 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    stop_grace_period: 1m
     restart: unless-stopped
 
   tabidachi-app:
     container_name: tabidachi-app
-    image: ghcr.io/xblackbytesx/tabidachi:latest
+    image: ghcr.io/xblackbytesx/tabidachi:${TABIDACHI_VERSION:-latest}
+    user: ${PUID:-1000}:${PGID:-1000}
+    read_only: true
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       - internal
       - proxy
     environment:
-      DATABASE_URL: postgres://tabidachi:${DB_PASSWORD}@tabidachi-db:5432/tabidachi?sslmode=disable
-      SESSION_SECRET: ${SESSION_SECRET}
-      CSRF_AUTH_KEY: ${CSRF_AUTH_KEY}
-      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
-      PORT: "8080"
-      SECURE_COOKIES: ${SECURE_COOKIES:-true}
-      PEXELS_API_KEY: ${PEXELS_API_KEY:-}
-      UNSPLASH_ACCESS_KEY: ${UNSPLASH_ACCESS_KEY:-}
-      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      DATABASE_URL: postgres://tabidachi:${DB_PASSWORD}@tabidachi-db:5432/tabidachi
+      TABIDACHI_SECRET_KEY: ${TABIDACHI_SECRET_KEY:?set TABIDACHI_SECRET_KEY in .env}
+      TABIDACHI_PUBLIC_URL: https://${SUBDOMAIN}.${DOMAIN}
+      TABIDACHI_BEHIND_PROXY: "true"
+      TABIDACHI_PEXELS_KEY: ${TABIDACHI_PEXELS_KEY:-}
+      TABIDACHI_SEARXNG_URL: ${TABIDACHI_SEARXNG_URL:-}
+      RUST_LOG: ${RUST_LOG:-info}
     volumes:
-      - tabidachi-uploads:/app/data/uploads
+      - type: volume
+        source: tabidachi-data
+        target: /data
+        volume:
+          nocopy: true
       - /etc/localtime:/etc/localtime:ro
     labels:
       - traefik.enable=true
+      - traefik.docker.network=proxy
       - traefik.http.routers.tabidachi-app-secure.entrypoints=websecure
       - traefik.http.routers.tabidachi-app-secure.rule=Host(`${SUBDOMAIN}.${DOMAIN}`)
       - traefik.http.routers.tabidachi-app-secure.tls=true
       - traefik.http.routers.tabidachi-app-secure.tls.certresolver=${CERT_RESOLVER}
       - traefik.http.routers.tabidachi-app-secure.service=tabidachi-app
-      - traefik.http.routers.tabidachi-app-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file,gzip-compress@file
+      # No gzip-compress: it stalls the agent's streamed answers.
+      - traefik.http.routers.tabidachi-app-secure.middlewares=https-redirect@file,non-www@file,secure-headers@file
       - traefik.http.services.tabidachi-app.loadbalancer.server.port=8080
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     depends_on:
       tabidachi-db:
         condition: service_healthy
