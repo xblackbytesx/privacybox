@@ -57,7 +57,8 @@ services:
       - internal
       - proxy
     environment:
-      DATABASE_URL: postgres://slopsearch:${DB_PASSWORD}@slopsearch-db:5432/slopsearch
+      DATABASE_URL: postgres://slopsearch@slopsearch-db:5432/slopsearch
+      PGPASSWORD: ${DB_PASSWORD}
       SLOPSEARCH_SECRET_KEY: ${SLOPSEARCH_SECRET_KEY:?set SLOPSEARCH_SECRET_KEY in .env}
       SLOPSEARCH_PUBLIC_URL: ${SLOPSEARCH_PUBLIC_URL:-https://${SUBDOMAIN}.${DOMAIN}}
       SLOPSEARCH_ACCESS: ${SLOPSEARCH_ACCESS:-open}
