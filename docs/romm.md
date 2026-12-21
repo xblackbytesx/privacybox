@@ -227,3 +227,37 @@ verified library, which is why the scan priority in `config.example.yml` puts
 Hasheous first.
 
 Upstream notes: https://docs.romm.app/latest/ecosystem/igir/
+
+## Converting the library (rom-converto)
+
+`ROM_CONVERTO_ENABLED=true` in `.env` turns on two things: title ids read during scans,
+and the manual **Convert library** task (Settings, Tasks). The task converts
+each matched game on every platform listed under `converto.platform_formats`
+(config.yml or Settings > Conversion) and **deletes the original** once RomM
+points at the new file. Saves, states and collections move with the game.
+
+1. Back up first, outside `roms/`, and compare hashes before trusting it:
+   `cp -a roms/3ds vault/` then `sha1sum` both trees and `diff` the lists.
+   A `vault` folder inside the library is skipped by the scanner and watcher
+   (see `exclude` in `config.example.yml`), but a separate disk is better.
+2. Match the games first. Unmatched games are skipped.
+3. Set targets only for the platforms you mean to convert.
+
+Limits in 5.5.2 (the `latest` image as of 2026-12-21):
+
+- Files inside `.7z`/`.zip` are **not** converted, they count as unsupported.
+  Reading the game file inside an archive is on upstream `master`, unreleased.
+  `apps/romm/unpack-archives.sh <dir> -n` unpacks single-game archives in
+  place and deletes them, after a dry run.
+- 3DS: `ctr compress` runs without `--decrypt`, so encrypted ROMs fail and
+  stay untouched. Decrypted ones need no keys. `ctr convert` (the `cci` pass)
+  keeps the encryption, so an encrypted CIA becomes an encrypted CCI. Decrypt
+  and compress those outside RomM with the official CLI, whose normal builds
+  embed the keys: `rom-converto ctr compress -R <dir> --decrypt --output-dir
+  <staging>`, then swap the `.zcci` files in and rescan.
+- 3DS from `.cia` takes two runs: target `cci`, run, then `z3ds`, run. One
+  `z3ds` run gives `.zcia`, which Azahar can only install, not boot. The `cci`
+  pass needs free space for the uncompressed images (up to 4 GB each).
+
+Verification: the task log ends with converted, failed, unsupported and
+unmatched counts. Play one converted game and check its save is still listed.

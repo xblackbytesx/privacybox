@@ -104,6 +104,11 @@ services:
       - STEAMGRIDDB_API_KEY=${STEAMGRIDDB_API_KEY}
       - RETROACHIEVEMENTS_API_KEY=${RETROACHIEVEMENTS_API_KEY}
       - MOBYGAMES_API_KEY=${MOBYGAMES_API_KEY}
+      # rom-converto: title ids on scan, plus the manual Convert library task,
+      # which deletes originals. Back up first, see docs/romm.md.
+      - ROM_CONVERTO_ENABLED=${ROM_CONVERTO_ENABLED:-false}
+      # Seconds per file, default 600. A 4 GB 3DS image on a NAS needs headroom.
+      - ROM_CONVERTO_TIMEOUT=1800
       # - TGDB_API_ENABLED=true
       # - FLASHPOINT_API_ENABLED=true
       # Crons are staggered so they never overlap a scan.
